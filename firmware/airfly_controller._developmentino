@@ -1,106 +1,201 @@
 /*
- * Project: ipod-airfly-t10 (AirFly Gatekeeper)
- * MCU:     ATtiny10 (SOT-23-6, 1 MHz internal RC, TPI)
- * Controls:
- *   - Click & Hold (>300ms): Hold PWR_PIN low while held (Power / Pairing)
- *   - Click, release, Click & Hold (<500ms gap): Bypass PWR_PIN, hold RST_PIN low while held (Reset)
+ * AirFrex BT | v2.1.1
+ * ATtiny85 + iPod Video Select + AirFrex transmitter
+ * ATTinyCore 1.5.2: internal 1 MHz, millis enabled (Timer0), no bootloader.
+ * Timer1 is reserved for nominal 4 ms ticks; do not use tone or PWM.
+ * Original AirFrex LED routed optically; no LED GPIO or feedback.
+ * Both button signals must be active LOW and voltage compatible.
+ * Changes from v2.1.0: rolling-window press/release debounce, hold
+ * qualification survives brief bounce, fixed tick timing, no idle polling.
+ * Watchdog timing and additional iPod inputs intentionally deferred.
  */
-
-#define F_CPU 1000000UL
-#include <avr/io.h>
+#include <Arduino.h>
 #include <avr/interrupt.h>
 #include <avr/sleep.h>
-#include <util/delay.h>
 
-#define BTN_PIN  PB0   // Active-LOW button to GND (internal pull-up enabled)
-#define PWR_PIN  PB1   // Open-drain output to AirFly Power pad
-#define RST_PIN  PB2   // Open-drain output to AirFly Reset pad
+#if !defined(__AVR_ATtiny85__)
+#error "AirFrex BT requires an ATtiny85."
+#endif
+#if F_CPU != 1000000UL
+#error "Select the 1 MHz internal clock in ATTinyCore."
+#endif
+#if defined(TIMER_TO_USE_FOR_MILLIS) && TIMER_TO_USE_FOR_MILLIS != 0
+#error "Timer1 is reserved; use Timer0 for millis."
+#endif
 
-#define DEBOUNCE_MS    25
-#define TAP_MAX_MS     300
-#define DOUBLE_GAP_MS  500
+constexpr uint8_t SAMPLE_MS = 4;
+constexpr uint8_t WINDOW_SIZE = 8;
+constexpr uint16_t SELECT_HOLD_MS = 350;
+constexpr uint16_t AIRFREX_HOLD_MS = 2200;
+constexpr uint16_t HOLD_TICKS = (SELECT_HOLD_MS + SAMPLE_MS - 1) / SAMPLE_MS;
+constexpr uint16_t COMMAND_TICKS = AIRFREX_HOLD_MS / SAMPLE_MS;
+static_assert(AIRFREX_HOLD_MS % SAMPLE_MS == 0, "Pulse must use whole ticks.");
+static_assert(HOLD_TICKS > 0 && COMMAND_TICKS > 0, "Positive timing required.");
 
-static inline void pin_float(uint8_t pin) {
-    DDRB &= ~(uint8_t)(1 << pin);
-    PORTB &= ~(uint8_t)(1 << pin);
+constexpr uint8_t SELECT = _BV(PB1);  // Pin 6: Select sense
+constexpr uint8_t AIRFREX = _BV(PB3); // Pin 2: AirFrex button
+constexpr uint8_t UNUSED = _BV(PB0) | _BV(PB2) | _BV(PB4);
+// Timer1 CTC, system clock /16, TOP = 249: 250 * 16 us = 4 ms.
+constexpr uint8_t TIMER_RUN = _BV(CTC1) | _BV(CS12) | _BV(CS10);
+
+enum class State : uint8_t {
+  WaitRelease, DebounceRelease, Ready, DebouncePress, QualifyHold, Command
+};
+// State is shared between loop and the timer ISR. All other state-machine
+// fields are only touched in the ISR or by loop with interrupts masked.
+volatile State state = State::WaitRelease;
+static uint8_t history = 0;
+static uint8_t samples = 0;
+static uint16_t ticks = 0;
+
+static inline bool selectPressed() { return !(PINB & SELECT); }
+
+// Never drive the AirFrex button HIGH; release means high impedance.
+static inline void pressAirFrex() {
+  PORTB &= ~AIRFREX;
+  DDRB |= AIRFREX;
+}
+static inline void releaseAirFrex() {
+  DDRB &= ~AIRFREX;
+  PORTB &= ~AIRFREX;
 }
 
-static inline void pin_low(uint8_t pin) {
-    PORTB &= ~(uint8_t)(1 << pin);
-    DDRB |= (uint8_t)(1 << pin);
+// Called with interrupts masked (or inside an ISR).
+static inline void stopTimer() {
+  TCCR1 = 0;
+  TIMSK &= ~_BV(OCIE1A);
+  TIFR = _BV(OCF1A);
+}
+static inline void startTimer() {
+  TCCR1 = 0;
+  TCNT1 = 0;
+  GTCCR |= _BV(PSR1); // Reset Timer1 prescaler for a fresh window.
+  TIFR = _BV(OCF1A);
+  TIMSK |= _BV(OCIE1A);
+  TCCR1 = TIMER_RUN;
+}
+static inline void resetWindow() {
+  history = 0;
+  samples = 0;
+}
+static inline void sampleButton() {
+  history = uint8_t((history << 1) | uint8_t(selectPressed()));
+  if (samples < WINDOW_SIZE) ++samples;
+}
+static inline bool stablePressed() {
+  return samples == WINDOW_SIZE && history == 0xFF;
+}
+static inline bool stableReleased() {
+  return samples == WINDOW_SIZE && history == 0x00;
 }
 
-static inline uint8_t btn_pressed(void) {
-    return (PINB & (1 << BTN_PIN)) == 0;
-}
+// A pin change is only a wake event, never an accepted button sample.
+ISR(PCINT0_vect) {}
 
-// Holds `out_pin` LOW for as long as the button stays pressed (debounced).
-static void hold_pin_while_pressed(uint8_t out_pin) {
-    pin_low(out_pin);
-    while (1) {
-        while (btn_pressed()) {
-            _delay_ms(10);
-        }
-        _delay_ms(DEBOUNCE_MS);
-        if (!btn_pressed()) {
-            break;
-        }
+// Only Timer1 compare events count as samples/timing ticks.
+// No millis comparisons, catch-up samples, delays or unbounded loops.
+ISR(TIMER1_COMPA_vect) {
+  if (state == State::Command) {
+    // Ignore all Select activity throughout the entire output pulse.
+    if (++ticks >= COMMAND_TICKS) {
+      releaseAirFrex();
+      state = State::WaitRelease;
+      stopTimer();
     }
-    pin_float(out_pin);
+    return;
+  }
+
+  sampleButton();
+  switch (state) {
+    case State::DebounceRelease:
+      if (stableReleased()) {
+        state = State::Ready;
+        stopTimer();
+      } else if (stablePressed()) {
+        state = State::WaitRelease;
+        stopTimer();
+      }
+      break;
+
+    case State::DebouncePress:
+      if (stablePressed()) {
+        ticks = 0;
+        state = State::QualifyHold;
+      } else if (stableReleased()) {
+        state = State::Ready;
+        stopTimer();
+      }
+      break;
+
+    case State::QualifyHold:
+      if (stableReleased()) {
+        state = State::Ready;
+        stopTimer();
+      } else {
+        // Preserve progress through a mixed window; saturate to avoid wrap.
+        if (ticks < HOLD_TICKS) ++ticks;
+        // Never issue a command while the current window is unstable.
+        if (ticks == HOLD_TICKS && stablePressed()) {
+          pressAirFrex();
+          ticks = 0;
+          state = State::Command;
+        }
+      }
+      break;
+
+    default:
+      // Defensive: an unexpected timer event must not assert the output.
+      releaseAirFrex();
+      state = State::WaitRelease;
+      stopTimer();
+      break;
+  }
 }
 
-// Waits up to `timeout_ms` for `target_state` (1 = pressed, 0 = released).
-// Returns 1 if reached within timeout, 0 otherwise.
-static uint8_t wait_for_state(uint8_t target_state, uint16_t timeout_ms) {
-    uint16_t steps = timeout_ms / 10;
-    while (steps--) {
-        if ((btn_pressed() ? 1 : 0) == target_state) {
-            _delay_ms(DEBOUNCE_MS);
-            if ((btn_pressed() ? 1 : 0) == target_state) {
-                return 1;
-            }
-        }
-        _delay_ms(10);
+void setup() {
+  cli();
+  DDRB &= ~(SELECT | AIRFREX | UNUSED);
+  PORTB &= ~(SELECT | AIRFREX); // No pull-ups on external signals.
+  PORTB |= UNUSED;             // Unused pins must remain disconnected.
+  ADCSRA &= ~_BV(ADEN);
+  ACSR = _BV(ACD);
+
+  // Own Timer1 exclusively. Disconnect its PWM outputs and PLL clock.
+  TCCR1 = 0;
+  GTCCR &= ~(_BV(PWM1B) | _BV(COM1B1) | _BV(COM1B0));
+  PLLCSR &= ~_BV(PCKE);
+  TIMSK &= ~(_BV(OCIE1A) | _BV(OCIE1B) | _BV(TOIE1));
+  OCR1A = 249;
+  OCR1C = 249;
+  stopTimer();
+
+  PCMSK = _BV(PCINT1); // PB1 only
+  GIFR = _BV(PCIF);    // Clear stale flag only at setup, not before sleep.
+  GIMSK |= _BV(PCIE);
+  state = State::WaitRelease; // Require genuine release after any reset.
+  resetWindow();
+  ticks = 0;
+  sei();
+}
+
+void loop() {
+  // Check input/state and select sleep mode atomically. A pin change
+  // after the check remains pending and wakes the CPU after SEI/SLEEP.
+  cli();
+  if (state == State::Ready || state == State::WaitRelease) {
+    const bool pressed = selectPressed();
+    if ((state == State::Ready && pressed) ||
+        (state == State::WaitRelease && !pressed)) {
+      resetWindow();
+      state = pressed ? State::DebouncePress : State::DebounceRelease;
+      startTimer();
     }
-    return 0;
-}
+  }
 
-ISR(PCINT0_vect) {
-    // Wake from SLEEP_MODE_PWR_DOWN on button edge
-}
-
-int main(void) {
-    DDRB = 0;
-    PORTB = (1 << BTN_PIN); // Pull-up on PB0; PB1 & PB2 start floating
-
-    PCICR = (1 << PCIE0);
-    PCMSK0 = (1 << PCINT0);
-    sei();
-
-    set_sleep_mode(SLEEP_MODE_PWR_DOWN);
-
-    while (1) {
-        sleep_enable();
-        sleep_cpu();
-        sleep_disable();
-
-        _delay_ms(DEBOUNCE_MS);
-        if (!btn_pressed()) {
-            continue;
-        }
-
-        // 1. If held past TAP_MAX_MS on 1st press -> Power / Pairing hold
-        if (!wait_for_state(0, TAP_MAX_MS)) {
-            hold_pin_while_pressed(PWR_PIN);
-            continue;
-        }
-
-        // 2. Quick 1st click released: wait for 2nd click within DOUBLE_GAP_MS
-        if (!wait_for_state(1, DOUBLE_GAP_MS)) {
-            continue; // Single tap only -> ignore
-        }
-
-        // 3. 2nd click down -> Reset hold (bypasses Power)
-        hold_pin_while_pressed(RST_PIN);
-    }
+  const bool waiting = state == State::Ready || state == State::WaitRelease;
+  set_sleep_mode(waiting ? SLEEP_MODE_PWR_DOWN : SLEEP_MODE_IDLE);
+  sleep_enable();
+  sei();
+  sleep_cpu(); // AVR guarantees the instruction immediately after SEI runs.
+  sleep_disable();
 }
