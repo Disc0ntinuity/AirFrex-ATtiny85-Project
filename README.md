@@ -1,54 +1,21 @@
-# iPod 5.5th Generation – AirFrex Bluetooth Modification
+## AirFrex BT v2.1.1
 
-Hardware, firmware, schematics, and development documentation for integrating an AirFrex Bluetooth transmitter into an Apple iPod 5.5th Generation.
+First hardware-validated stable release of the AirFrex ATtiny85 Bluetooth controller.
 
-## Project Overview
+### Validation
 
-This project explores integrating the AirFrex Bluetooth audio transmitter into an iPod 5.5th Generation, creating a compact, internally installed Bluetooth audio solution.
+- Successfully compiled and programmed onto the ATtiny85.
+- Passed all eight breadboard acceptance tests.
+- Improved button debouncing and input handling.
+- Preserved the existing hardware configuration.
+- Verified long-press control functionality.
 
-The modification focuses on hardware integration, custom microcontroller-based control, and maintaining the original iPod's functionality.
+### Pending validation
 
-## Development Goals
+- Operation at 3.3V, 3.7V, and 4.2V.
+- Actual power consumption.
+- Integration with the AirFrex transmitter.
+- Final installation inside the iPod.
+- Long-term operational reliability.
 
-- Integrate the AirFrexBluetooth transmitter inside the iPod.
-- Develop custom firmware for Bluetooth power and pairing control.
-- Implement physical button control using the original iPod Hold Switch assembly.
-- Minimize component size and internal space requirements.
-- Optimize power consumption using the iPod's internal battery.
-- Maintain compatibility with the iPod's existing hardware and Rockbox.
-
-## Hardware
-
-Microcontroller selection is currently under evaluation.
-
-The project will document:
-- Microcontroller options and specifications.
-- AirFrexcircuit modifications.
-- Button and transistor control circuitry.
-- Power distribution and electrical connections.
-- Wiring diagrams and schematics.
-
-## Firmware
-
-Firmware development will focus on:
-- Button input detection.
-- Short-press and multi-tap recognition.
-- Bluetooth pairing and reset control.
-- Power management.
-- Reliable operation with minimal hardware overhead.
-
-## Repository Structure
-
-- `firmware/` – Microcontroller source code.
-- `documentation/` – Hardware documentation and development notes.
-- `schematics/` – Circuit diagrams and wiring references.
-
-## Project Status
-
-**Development in progress.**
-
-Hardware integration, microcontroller selection, firmware development, and testing are ongoing.
-
-## License
-
-No open-source license has been assigned yet.
+**Hardware validation date:** December 8, 2026.
