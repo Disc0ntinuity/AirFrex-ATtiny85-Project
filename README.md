@@ -1,16 +1,16 @@
-# iPod 5.5th Generation – AirFly Pro Bluetooth Modification
+# iPod 5.5th Generation – AirFrex Bluetooth Modification
 
-Hardware, firmware, schematics, and development documentation for integrating an AirFly Pro Bluetooth transmitter into an Apple iPod 5.5th Generation.
+Hardware, firmware, schematics, and development documentation for integrating an AirFrex Bluetooth transmitter into an Apple iPod 5.5th Generation.
 
 ## Project Overview
 
-This project explores integrating the AirFly Pro Bluetooth audio transmitter into an iPod 5.5th Generation, creating a compact, internally installed Bluetooth audio solution.
+This project explores integrating the AirFrex Bluetooth audio transmitter into an iPod 5.5th Generation, creating a compact, internally installed Bluetooth audio solution.
 
 The modification focuses on hardware integration, custom microcontroller-based control, and maintaining the original iPod's functionality.
 
 ## Development Goals
 
-- Integrate the AirFly Pro Bluetooth transmitter inside the iPod.
+- Integrate the AirFrexBluetooth transmitter inside the iPod.
 - Develop custom firmware for Bluetooth power and pairing control.
 - Implement physical button control using the original iPod Hold Switch assembly.
 - Minimize component size and internal space requirements.
@@ -23,7 +23,7 @@ Microcontroller selection is currently under evaluation.
 
 The project will document:
 - Microcontroller options and specifications.
-- AirFly Pro circuit modifications.
+- AirFrexcircuit modifications.
 - Button and transistor control circuitry.
 - Power distribution and electrical connections.
 - Wiring diagrams and schematics.
